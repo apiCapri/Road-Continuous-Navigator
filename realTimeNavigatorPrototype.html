@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Virtual Driving Street View - Hackathon</title>
+  <script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyC24sGxB_vFWWLy3jKQx67Xi120eVAxOvA&libraries=places"></script>
+  <style>
+    html, body { margin:0; height:100%; overflow:hidden; }
+    #street-view { width:100%; height:100%; cursor: grab; }
+    #overlay {
+      position:absolute; top:10px; right:10px;
+      background: rgba(0,0,0,0.6); color:white;
+      padding:10px; font-family:monospace; border-radius:5px; z-index:9999;
+    }
+    .active { color: lime; font-weight:bold; }
+  </style>
+</head>
+<body>
+<div id="street-view"></div>
+<div id="overlay">
+  <div>Forward: <span id="fwd">0</span></div>
+  <div>Backward: <span id="bwd">0</span></div>
+  <div>Left: <span id="left">0</span></div>
+  <div>Right: <span id="right">0</span></div>
+</div>
+
+<script>
+  // ===============================
+  // CONFIGURAZIONE
+  // ===============================
+  const startPosition = { lat: 40.7580, lng: -73.9855 }; // Times Square
+  const endPosition   = { lat: 40.7615, lng: -73.9777 }; // Rockefeller Center
+  const stepMeters    = 10;
+  let routePoints = [];
+  let currentIndex = 0;
+  const stepHeading = 10;
+  let isMoving = false;
+  let autoDrive = true;
+  const autoSpeed = 200; // ms tra i passi
+
+  // ===============================
+  // CREA STREET VIEW PANORAMA
+  // ===============================
+  const panorama = new google.maps.StreetViewPanorama(
+    document.getElementById('street-view'), {
+      position: startPosition,
+      pov: { heading: 0, pitch: 0 },
+      zoom: 1,
+      disableDefaultUI: true
+  });
+
+  // ===============================
+  // DIRECTIONS API
+  // ===============================
+  const directionsService = new google.maps.DirectionsService();
+  function loadRouteAndPreload() {
+    directionsService.route({
+      origin: startPosition,
+      destination: endPosition,
+      travelMode: 'DRIVING'
+    }, (result, status) => {
+      if (status === 'OK') {
+        const steps = result.routes[0].legs[0].steps;
+        routePoints = [];
+        steps.forEach(step => {
+          const startLatLng = step.start_location;
+          const endLatLng   = step.end_location;
+          const latDiff = endLatLng.lat() - startLatLng.lat();
+          const lngDiff = endLatLng.lng() - startLatLng.lng();
+          const numPoints = Math.ceil(step.distance.value / stepMeters);
+          for (let i = 0; i <= numPoints; i++) {
+            const lat = startLatLng.lat() + (latDiff * i / numPoints);
+            const lng = startLatLng.lng() + (lngDiff * i / numPoints);
+            routePoints.push({ lat, lng });
+          }
+        });
+        panorama.setPosition(routePoints[0]);
+        console.log("Route preloaded:", routePoints.length, "points");
+      } else {
+        alert("Directions request failed: " + status);
+      }
+    });
+  }
+
+  // ===============================
+  // MOVIMENTO
+  // ===============================
+  function moveForward() {
+    if(currentIndex < routePoints.length-1 && !isMoving){
+      isMoving = true;
+      currentIndex++;
+      panorama.setPosition(routePoints[currentIndex]);
+    }
+  }
+  function moveBackward() {
+    if(currentIndex > 0 && !isMoving){
+      isMoving = true;
+      currentIndex--;
+      panorama.setPosition(routePoints[currentIndex]);
+    }
+  }
+  function rotate(deg){
+    const pov = panorama.getPov();
+    panorama.setPov({heading:pov.heading+deg, pitch:pov.pitch});
+  }
+
+  // ===============================
+  // LOCK & AUTO-DRIVE
+  // ===============================
+  panorama.addListener('position_changed', ()=>{
+    isMoving = false;
+    if(currentIndex === 0 && autoDrive) autoMove();
+  });
+  function autoMove(){
+    if(!autoDrive) return;
+    if(currentIndex < routePoints.length-1 && !isMoving){
+      moveForward();
+    }
+    setTimeout(autoMove, autoSpeed);
+  }
+
+  // ===============================
+  // OVERLAY LIVE
+  // ===============================
+  function updateOverlay(f=0,b=0,l=0,r=0){
+    const idMap = {f:'fwd', b:'bwd', l:'left', r:'right'};
+    const valMap = {f,b,l,r};
+    for(const key in idMap){
+      const el = document.getElementById(idMap[key]);
+      el.innerText = valMap[key];
+      if(valMap[key]) el.classList.add('active'); else el.classList.remove('active');
+    }
+  }
+
+  // ===============================
+  // TASTIERA
+  // ===============================
+  document.addEventListener('keydown',(e)=>{
+    let f=0,b=0,l=0,r=0;
+    switch(e.key){
+      case "ArrowUp": case "w": moveForward(); f=1; break;
+      case "ArrowDown": case "s": moveBackward(); b=1; break;
+      case "ArrowLeft": case "a": rotate(-stepHeading); l=1; break;
+      case "ArrowRight": case "d": rotate(stepHeading); r=1; break;
+    }
+    updateOverlay(f,b,l,r);
+  });
+
+  // ===============================
+  // MOUSE DRAG
+  // ===============================
+  let isDragging=false,lastX=0;
+  panorama.addListener('mousedown',e=>{isDragging=true; lastX=e.pixel.x;});
+  panorama.addListener('mouseup',()=>{isDragging=false;});
+  panorama.addListener('mousemove',e=>{
+    if(isDragging){ rotate((e.pixel.x-lastX)*0.5); lastX=e.pixel.x; }
+  });
+
+  // ===============================
+  // GAMEPAD / JOYSTICK
+  // ===============================
+  function pollGamepad(){
+    const gp = navigator.getGamepads()[0]; let f=0,b=0,l=0,r=0;
+    if(gp){
+      if(gp.axes[1]<-0.1){ moveForward(); f=1; }
+      if(gp.axes[1]>0.1){ moveBackward(); b=1; }
+      if(gp.axes[0]<-0.1){ rotate(-5); l=1; }
+      if(gp.axes[0]>0.1){ rotate(5); r=1; }
+    }
+    updateOverlay(f,b,l,r);
+    requestAnimationFrame(pollGamepad);
+  }
+  window.addEventListener("gamepadconnected",()=>{console.log("Gamepad connected!"); pollGamepad();});
+
+  // ===============================
+  // INIZIALIZZA
+  // ===============================
+  loadRouteAndPreload();
+</script>
+</body>
+</html>
